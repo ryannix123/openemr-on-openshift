@@ -79,7 +79,7 @@ For a healthcare workload like OpenEMR, ambient mode means:
 
 ## Prerequisites
 
-- **OpenShift 4.15+** with cluster-admin access (4.15+ required for correct router NetworkPolicy label)
+- **OpenShift 4.20+** with cluster-admin access (OpenShift Service Mesh 3.5 / Istio 1.31 requires 4.20 or later; 4.19+ also ships the Gateway API CRDs, so the script's CRD install step is skipped)
 - **OVN-Kubernetes CNI** (default on OpenShift 4.12+)
 - **OVN-K local gateway mode enabled** — required for ztunnel to intercept inbound traffic (see note below)
 - **OpenEMR deployed** via [openemr-on-openshift](https://github.com/ryannix123/openemr-on-openshift)
@@ -179,7 +179,7 @@ oc create rolebinding mesh-deployer --role=mesh-deployer --user=<username> --nam
 
 ```bash
 git clone https://github.com/ryannix123/openemr-on-openshift.git
-cd openemr-on-openshift/service-mesh
+cd "openemr-on-openshift/add ons/service-mesh"
 chmod +x deploy-mesh.sh
 
 # Full install — operators, control plane, policies, and Kiali in one shot
@@ -241,6 +241,28 @@ The Gateway API CRDs (`gateways.gateway.networking.k8s.io`, `httproutes.gateway.
 ### Namespace Templating
 
 All manifests use `openemr` as a placeholder namespace. The deploy script rewrites namespace references at apply time using the `OPENEMR_NAMESPACE` environment variable — no manifest files are modified on disk. This includes `namespace:` metadata fields, SPIFFE identity URIs (`cluster.local/ns/<namespace>/sa/default`), and the Kiali `accessible_namespaces` list.
+
+## Upgrading an Existing Mesh to OSSM 3.5
+
+The manifests target Istio `v1.31-latest` (OpenShift Service Mesh 3.5). Ambient mode upgrades in place only, so an existing mesh moves one OSSM minor release at a time:
+
+| OSSM | Istio `version` |
+|---|---|
+| 3.2 | `v1.27-latest` |
+| 3.3 | `v1.28-latest` |
+| 3.4 | `v1.30-latest` |
+| 3.5 | `v1.31-latest` |
+
+For each step, update the `Istio` CR first, then `IstioCNI`, then `ZTunnel`. ztunnel is a shared node proxy, so cordon and drain nodes if long-lived connections matter. Skip-a-release upgrades are supported for sidecar mode only.
+
+**Kiali Operator 2.33.3 and later** only reconcile Kiali CRs in the namespaces listed in `KIALI_CR_ALLOWED_NAMESPACES`, which defaults to the operator's own namespace. New installs set this on the Subscription. If your `kiali-ossm` Subscription already exists, the deploy script skips it, so patch it once:
+
+```bash
+oc patch subscription kiali-ossm -n openshift-operators --type=merge \
+  -p '{"spec":{"config":{"env":[{"name":"KIALI_CR_ALLOWED_NAMESPACES","value":"openshift-operators,istio-system"}]}}}'
+```
+
+Kiali 2.x also removed `accessible_namespaces`. The Kiali CR now scopes Kiali with `discovery_selectors` on the OpenEMR namespace; re-apply it with `./deploy-mesh.sh --full` or the playbook.
 
 ## Key Differences from OSSM 2.x
 

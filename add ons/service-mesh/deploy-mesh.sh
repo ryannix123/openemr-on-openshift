@@ -54,7 +54,8 @@ section() { echo -e "\n${BOLD}${CYAN}══ $* ══${NC}"; }
 #   name: openemr  (ns object)    → name: <NAMESPACE>
 #   kubernetes.io/metadata.name   → updated label on the namespace object
 #   /ns/openemr/  (SPIFFE URIs)   → /ns/<NAMESPACE>/
-#   - openemr  (Kiali list entry) → - <NAMESPACE>
+#   Kiali discovery selector      → kubernetes.io/metadata.name: <NAMESPACE>
+#                                   (templated in deploy_kiali)
 #
 # app: openemr labels are intentionally left unchanged — they are pod label
 # selectors that refer to the OpenEMR application, not the namespace name.
@@ -235,7 +236,7 @@ install_control_plane() {
 
   # 01 and 02 deploy to istio-system / istio-cni — no NAMESPACE substitution needed.
   # 02-ztunnel.yaml contains both the IstioCNI CR (CNI plugin) and the ZTunnel CR
-  # (ztunnel DaemonSet). In Sail Operator 3.2+, ZTunnel is a first-class resource
+  # (ztunnel DaemonSet). Since Sail Operator 3.2, ZTunnel is a first-class resource
   # using sailoperator.io/v1 — sailoperator.io/v1alpha1 ZTunnel is deprecated.
   info "Deploying IstioCNI and ZTunnel CRs..."
   oc apply -f "${MANIFESTS_DIR}/02-ztunnel.yaml"
@@ -394,8 +395,14 @@ deploy_kiali() {
   # Extract the Kiali CR (second YAML document) and template the namespace.
   # Print lines only after the second --- separator so apiVersion is included.
   awk 'f; /^---$/{if(++n==2) f=1}' "${MANIFESTS_DIR}/00-kiali-operator.yaml" \
-    | sed -e "s|      - openemr$|      - ${NAMESPACE}|g" \
+    | sed -e "s|kubernetes\.io/metadata\.name: openemr|kubernetes.io/metadata.name: ${NAMESPACE}|g" \
     | oc apply -f -
+
+  # Kiali reads mesh metrics from Thanos; its token needs cluster-monitoring-view.
+  info "Granting Kiali cluster-monitoring-view for Prometheus access..."
+  oc adm policy add-cluster-role-to-user cluster-monitoring-view \
+    "system:serviceaccount:${ISTIO_NS}:kiali-service-account" >/dev/null \
+    || warn "Could not grant cluster-monitoring-view to kiali-service-account."
 
   info "Waiting for Kiali deployment..."
   oc rollout status deployment/kiali -n "$ISTIO_NS" --timeout=120s \
