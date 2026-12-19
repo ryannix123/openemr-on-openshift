@@ -24,7 +24,7 @@ istio_namespace: istio-system
 cni_namespace:   istio-cni
 
 # ── Operator versions ─────────────────────────────────────────────────────────
-istio_version: v1.27-latest        # Istio version deployed by Sail Operator
+istio_version: v1.31-latest        # Istio 1.31 = OSSM 3.5 (OpenShift 4.20+)
 
 # ── OLM ───────────────────────────────────────────────────────────────────────
 olm_namespace: openshift-operators

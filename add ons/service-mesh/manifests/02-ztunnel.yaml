@@ -9,13 +9,16 @@ kind: IstioCNI
 metadata:
   name: default
 spec:
-  version: v1.27-latest
+  version: v1.31-latest
   namespace: istio-cni
   profile: ambient
   values:
     cni:
       ambient:
         enabled: true
+        # Re-checks iptables rules in already-running ambient pods when the
+        # CNI agent restarts (upgrades, node reboots). Recommended since OSSM 3.2.
+        reconcileIptablesOnStartup: true
 
 ---
 # ZTunnel — manages the ztunnel DaemonSet for ambient mode.
@@ -33,7 +36,7 @@ kind: ZTunnel
 metadata:
   name: default
 spec:
-  version: v1.27-latest
+  version: v1.31-latest
   namespace: istio-system
   values:
     global:

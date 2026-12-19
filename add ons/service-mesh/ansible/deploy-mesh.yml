@@ -457,6 +457,13 @@
                 source: redhat-operators
                 sourceNamespace: openshift-marketplace
                 installPlanApproval: Automatic
+                config:
+                  env:
+                    # Kiali Operator 2.33.3 (OSSM 3.5) only reconciles Kiali CRs
+                    # in namespaces listed here (default: its own namespace).
+                    # Our Kiali CR lives in istio-system.
+                    - name: KIALI_CR_ALLOWED_NAMESPACES
+                      value: "{{ olm_namespace }},{{ istio_namespace }}"
           when: kiali_sub_check.resources | length == 0
 
         - name: Wait for Kiali Operator CSV to succeed
@@ -521,6 +528,9 @@
                   cni:
                     ambient:
                       enabled: true
+                      # Re-checks iptables rules in running ambient pods when
+                      # the CNI agent restarts (upgrades, node reboots).
+                      reconcileIptablesOnStartup: true
 
         - name: Apply ZTunnel CR
           kubernetes.core.k8s:
@@ -982,8 +992,14 @@
                 auth:
                   strategy: openshift
                 deployment:
-                  accessible_namespaces:
-                    - "{{ namespace }}"
+                  # Kiali 2.x removed accessible_namespaces; scope with
+                  # discovery selectors. istio-system (Kiali's own namespace)
+                  # is always visible.
+                  cluster_wide_access: false
+                  discovery_selectors:
+                    default:
+                      - matchLabels:
+                          kubernetes.io/metadata.name: "{{ namespace }}"
                 external_services:
                   istio:
                     config_map_name: istio

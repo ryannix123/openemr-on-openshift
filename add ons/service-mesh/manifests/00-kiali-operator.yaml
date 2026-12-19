@@ -13,6 +13,15 @@ spec:
   source: redhat-operators
   sourceNamespace: openshift-marketplace
   installPlanApproval: Automatic
+  config:
+    env:
+      # Kiali Operator 2.33.3 (OSSM 3.5, CVE-2026-151693 fix) only reconciles
+      # Kiali/OSSMConsole CRs in namespaces listed here, and defaults to the
+      # operator's own namespace. Our Kiali CR lives in istio-system, so it
+      # must be listed or the CR silently stops reconciling after upgrade.
+      # Verify the value format against the Kiali 2.33 release notes.
+      - name: KIALI_CR_ALLOWED_NAMESPACES
+        value: "openshift-operators,istio-system"
 
 ---
 # Kiali instance — created after the Kiali Operator CSV is ready.
@@ -26,12 +35,27 @@ spec:
   auth:
     strategy: openshift
   deployment:
-    accessible_namespaces:
-      - openemr
+    # Kiali 2.x removed accessible_namespaces. Scope Kiali with discovery
+    # selectors instead. Kiali's own namespace (istio-system, which also
+    # holds istiod and ztunnel) is always visible.
+    cluster_wide_access: false
+    discovery_selectors:
+      default:
+        - matchLabels:
+            kubernetes.io/metadata.name: openemr
   external_services:
     istio:
       config_map_name: istio
       istio_sidecar_injector_config_map_name: ""   # not used in ambient
       url_service_version: ""
+    prometheus:
+      # OpenShift user-workload monitoring via Thanos querier.
+      # Requires: enableUserWorkload: true in cluster-monitoring-config
+      # and cluster-monitoring-view granted to kiali-service-account
+      # (deploy-mesh.sh and deploy-mesh.yml both do this).
+      url: "https://thanos-querier.openshift-monitoring.svc.cluster.local:9091"
+      auth:
+        type: bearer
+        use_kiali_token: true
     tracing:
       enabled: false   # set to true and configure if you deploy Tempo
