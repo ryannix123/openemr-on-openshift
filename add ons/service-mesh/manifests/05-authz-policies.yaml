@@ -42,6 +42,8 @@ spec:
 # ──────────────────────────────────────────────────────────────
 # Allow OpenEMR → MariaDB (identity-based via SPIFFE/mTLS)
 # ztunnel validates mutual TLS and enforces source principal.
+# The mariadb and redis Services carry istio.io/use-waypoint=none, so traffic
+# goes pod → ztunnel → pod and the real caller identity is checked here.
 # ──────────────────────────────────────────────────────────────
 apiVersion: security.istio.io/v1
 kind: AuthorizationPolicy
@@ -55,9 +57,6 @@ spec:
         - source:
             principals:
               - "cluster.local/ns/openemr/sa/default"
-              # waypoint SA required: with use-waypoint set, ztunnel presents
-              # the waypoint identity at the destination pod
-              - "cluster.local/ns/openemr/sa/waypoint"
       to:
         - operation:
             ports: ["3306"]
@@ -78,9 +77,6 @@ spec:
         - source:
             principals:
               - "cluster.local/ns/openemr/sa/default"
-              # waypoint SA required: with use-waypoint set, ztunnel presents
-              # the waypoint identity at the destination pod
-              - "cluster.local/ns/openemr/sa/waypoint"
       to:
         - operation:
             ports: ["6379"]

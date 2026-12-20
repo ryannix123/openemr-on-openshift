@@ -7,6 +7,8 @@ metadata:
     app.kubernetes.io/name: mariadb
     app.kubernetes.io/part-of: openemr
     app.kubernetes.io/runtime: mariadb
+    # Service mesh (ambient): bypass the waypoint; no effect without a mesh
+    istio.io/use-waypoint: none
   name: mariadb
   namespace: openemr
 spec:

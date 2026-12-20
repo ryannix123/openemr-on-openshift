@@ -332,6 +332,9 @@ metadata:
     app.kubernetes.io/component: database
     app.kubernetes.io/part-of: openemr
     app.kubernetes.io/runtime: mariadb
+    # Service mesh (ambient): send DB traffic straight to ztunnel, not the waypoint.
+    # MySQL is server-first; the waypoint's protocol sniffing stalls it. No effect without a mesh.
+    istio.io/use-waypoint: none
 spec:
   ports:
   - port: 3306
@@ -415,6 +418,8 @@ metadata:
     app.kubernetes.io/name: redis
     app.kubernetes.io/component: cache
     app.kubernetes.io/part-of: openemr
+    # Service mesh (ambient): enforce identity at ztunnel, not the waypoint. No effect without a mesh.
+    istio.io/use-waypoint: none
 spec:
   ports:
   - port: 6379

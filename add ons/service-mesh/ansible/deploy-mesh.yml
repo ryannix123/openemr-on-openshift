@@ -748,6 +748,18 @@
           changed_when: true
           failed_when: false
 
+        - name: Send MariaDB and Redis traffic straight to ztunnel, not the waypoint
+          # L4 identity policies are enforced by ztunnel with the caller's real
+          # identity. Through the waypoint the destination sees only the waypoint
+          # identity, and MySQL (server-first) stalls on protocol sniffing.
+          ansible.builtin.command: >
+            oc label svc {{ item }} -n {{ namespace }}
+            istio.io/use-waypoint=none --overwrite
+          loop: [mariadb, redis]
+          register: svc_bypass
+          changed_when: "'labeled' in svc_bypass.stdout"
+          failed_when: false
+
         - name: Warn if namespace labeling failed (needs ambient-namespace-enroller ClusterRole)
           ansible.builtin.debug:
             msg: >
@@ -856,9 +868,6 @@
                       - source:
                           principals:
                             - "cluster.local/ns/{{ namespace }}/sa/default"
-                            # waypoint SA required: with use-waypoint set, ztunnel
-                            # presents the waypoint identity at the destination pod
-                            - "cluster.local/ns/{{ namespace }}/sa/waypoint"
                     to:
                       - operation:
                           ports: ["3306"]
@@ -879,9 +888,6 @@
                       - source:
                           principals:
                             - "cluster.local/ns/{{ namespace }}/sa/default"
-                            # waypoint SA required: with use-waypoint set, ztunnel
-                            # presents the waypoint identity at the destination pod
-                            - "cluster.local/ns/{{ namespace }}/sa/waypoint"
                     to:
                       - operation:
                           ports: ["6379"]
