@@ -315,11 +315,24 @@ oc logs -n "$NS" -l gateway.istio.io/managed=istio.io-mesh-controller -f
 
 ### Test that AuthorizationPolicies are blocking unauthorized access
 
+OpenEMR runs as the `default` service account, so a test pod that should be denied needs a different identity. Two gotchas: `nc -zv` reports "open" in ambient mode even when the destination refuses (ztunnel accepts locally, then closes), and a pod that connects in its first few milliseconds can beat ztunnel to it. So wait 5 seconds, then check whether MariaDB's greeting actually comes back.
+
 ```bash
-# This should be DENIED — a random pod attempting to reach MariaDB directly
-oc run test-denial --image=nicolaka/netshoot -it --rm --restart=Never -n "$NS" -- \
-  nc -zv mariadb 3306
-# Expected: connection refused or timeout (RBAC deny in waypoint logs)
+NS="${OPENEMR_NAMESPACE:-openemr}"
+oc create sa rogue -n "$NS"
+
+# ALLOWED: same identity as OpenEMR. Prints a MariaDB version string.
+oc run test-allow -n "$NS" --image=nicolaka/netshoot --restart=Never --rm -i -- \
+  sh -c 'sleep 5; nc -w 3 mariadb 3306 | head -c 120 | tr -dc "[:print:]"; echo "<- end"'
+
+# DENIED: same pod, same command, wrong identity. Prints only "<- end".
+oc run test-denial -n "$NS" --image=nicolaka/netshoot --restart=Never --rm -i \
+  --overrides='{"spec":{"serviceAccountName":"rogue"}}' -- \
+  sh -c 'sleep 5; nc -w 3 mariadb 3306 | head -c 120 | tr -dc "[:print:]"; echo "<- end"'
+
+# The proof: ztunnel logs the decision with the caller's SPIFFE identity
+oc logs ds/ztunnel -n istio-system --since=2m | grep access | grep test-denial
+# Expected: src.identity=".../sa/rogue" ... error="connection closed due to policy rejection"
 ```
 
 ## Observability
@@ -438,27 +451,21 @@ oc get pod -n "$NS" \
 
 ### OpenEMR can't reach MariaDB or Redis after deploying the waypoint
 
-When the waypoint is deployed and `istio.io/use-waypoint=waypoint` is set on the namespace, ztunnel routes traffic through the waypoint before delivering it to the destination pod. At the destination, the source identity is the **waypoint's service account** (`cluster.local/ns/openemr/sa/waypoint`), not the original OpenEMR pod SA.
+Symptom: OpenEMR hangs on database calls, and ztunnel logs show connections to `mariadb` going to the waypoint with `bytes_recv=0` and a long `duration`.
 
-ALLOW policies that only include `cluster.local/ns/openemr/sa/default` will reject this traffic. Add the waypoint SA:
+Two things go wrong when database traffic passes through the waypoint:
+
+1. **MySQL is a server-first protocol.** The client waits for MariaDB's greeting, while the waypoint (Envoy) waits for the client to speak so it can sniff the protocol. Neither side moves.
+2. **The destination only sees the waypoint's identity** (`cluster.local/ns/openemr/sa/waypoint`), not the caller's. Adding the waypoint SA to the allow rules "fixes" connectivity but lets *any* pod that reaches the waypoint through to the database.
+
+The fix is to send MariaDB and Redis traffic straight to ztunnel, which enforces the L4 identity policies with the caller's real identity:
 
 ```bash
-oc patch authorizationpolicy allow-openemr-to-mariadb -n openemr --type=merge -p='{
-  "spec": {"rules": [{"from": [{"source": {"principals": [
-    "cluster.local/ns/openemr/sa/default",
-    "cluster.local/ns/openemr/sa/waypoint"
-  ]}}], "to": [{"operation": {"ports": ["3306"]}}]}]}
-}'
-
-oc patch authorizationpolicy allow-openemr-to-redis -n openemr --type=merge -p='{
-  "spec": {"rules": [{"from": [{"source": {"principals": [
-    "cluster.local/ns/openemr/sa/default",
-    "cluster.local/ns/openemr/sa/waypoint"
-  ]}}], "to": [{"operation": {"ports": ["6379"]}}]}]}
-}'
+NS="${OPENEMR_NAMESPACE:-openemr}"
+oc label svc mariadb redis -n "$NS" istio.io/use-waypoint=none --overwrite
 ```
 
-This is already included in the `05-authz-policies.yaml` manifest and `deploy-mesh.yml` playbook.
+`deploy-openemr.sh` sets this label on both Services, and `deploy-mesh.sh` / `deploy-mesh.yml` apply it to existing deployments. The allow rules in `05-authz-policies.yaml` list only `sa/default`.
 
 ### OpenEMR can't reach MariaDB or Redis after applying policies
 

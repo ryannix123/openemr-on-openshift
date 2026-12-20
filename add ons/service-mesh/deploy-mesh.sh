@@ -320,11 +320,25 @@ enroll_namespace() {
   apply_manifest "${MANIFESTS_DIR}/03-namespace.yaml"
 
   # Add use-waypoint label and annotation so ztunnel routes traffic through
-  # the waypoint proxy. Required for L7 AuthorizationPolicy enforcement and
-  # for the waypoint SA to appear as source identity at destination pods.
+  # the waypoint proxy (L7 telemetry for Kiali, and L7 policy when needed).
   oc label namespace "$NAMESPACE"     istio.io/use-waypoint=waypoint     --overwrite 2>/dev/null ||     warn "Could not set istio.io/use-waypoint label — requires ambient-namespace-enroller ClusterRole"
 
   oc annotate namespace "$NAMESPACE"     istio.io/use-waypoint=waypoint     --overwrite 2>/dev/null || true
+
+  # MariaDB and Redis bypass the waypoint. Their policies are L4 (identity +
+  # port), which ztunnel enforces with the caller's real SPIFFE identity.
+  # Through the waypoint, the destination would only see the waypoint's
+  # identity, and MySQL (server-first) stalls on the waypoint's protocol sniffing.
+  # deploy-openemr.sh sets this label too; this covers older deployments.
+  local svc
+  for svc in mariadb redis; do
+    if oc get svc "$svc" -n "$NAMESPACE" &>/dev/null; then
+      oc label svc "$svc" -n "$NAMESPACE" istio.io/use-waypoint=none --overwrite >/dev/null \
+        && ok "Service '${svc}' bypasses the waypoint (identity enforced at ztunnel)."
+    else
+      warn "Service '${svc}' not found yet. Deploy OpenEMR with deploy-openemr.sh (it sets istio.io/use-waypoint=none), or rerun --policies afterwards."
+    fi
+  done
 
   ok "Namespace '${NAMESPACE}' enrolled in ambient mode with waypoint."
   info "  ztunnel will intercept pods without restarts."

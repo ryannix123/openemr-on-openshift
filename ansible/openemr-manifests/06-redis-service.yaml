@@ -6,6 +6,8 @@ metadata:
     app.kubernetes.io/component: cache
     app.kubernetes.io/name: redis
     app.kubernetes.io/part-of: openemr
+    # Service mesh (ambient): bypass the waypoint; no effect without a mesh
+    istio.io/use-waypoint: none
   name: redis
   namespace: openemr
 spec:

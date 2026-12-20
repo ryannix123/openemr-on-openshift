@@ -400,6 +400,8 @@
                   app.kubernetes.io/component: database
                   app.kubernetes.io/part-of: openemr
                   app.kubernetes.io/runtime: mariadb
+                  # Service mesh (ambient): bypass the waypoint; no effect without a mesh
+                  istio.io/use-waypoint: none
               spec:
                 ports:
                   - port: 3306
@@ -475,6 +477,8 @@
                   app.kubernetes.io/name: redis
                   app.kubernetes.io/component: cache
                   app.kubernetes.io/part-of: openemr
+                  # Service mesh (ambient): bypass the waypoint; no effect without a mesh
+                  istio.io/use-waypoint: none
               spec:
                 ports:
                   - port: 6379
