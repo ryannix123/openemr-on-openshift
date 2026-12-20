@@ -1246,7 +1246,17 @@
       when: action in ['full', 'policies', 'grafana']
       block:
 
-        - name: Enable user-workload monitoring (required for waypoint metrics)
+        - name: Read existing cluster-monitoring-config
+          kubernetes.core.k8s_info:
+            api_version: v1
+            kind: ConfigMap
+            name: cluster-monitoring-config
+            namespace: openshift-monitoring
+          register: cmc_info
+
+        - name: Enable user-workload monitoring, keeping existing settings
+          # Merges enableUserWorkload: true into any existing config.yaml
+          # (platform Prometheus retention, storage, etc.) instead of replacing it.
           kubernetes.core.k8s:
             state: present
             definition:
@@ -1256,9 +1266,11 @@
                 name: cluster-monitoring-config
                 namespace: openshift-monitoring
               data:
-                config.yaml: |
-                  enableUserWorkload: true
-          failed_when: false
+                config.yaml: >-
+                  {{ ((cmc_info.resources[0].data['config.yaml'] | default('{}') | from_yaml)
+                      if cmc_info.resources | length > 0 else {})
+                     | combine({'enableUserWorkload': true})
+                     | to_nice_yaml }}
 
         - name: Apply waypoint PodMonitor
           # The waypoint Envoy exposes Prometheus metrics on port 15090
@@ -1303,9 +1315,47 @@
                   name: prometheus-user-workload
                   namespace: openshift-user-workload-monitoring
 
+        - name: Apply ztunnel PodMonitor
+          # ztunnel reports L4 TCP metrics for every mesh connection, including
+          # OpenEMR → MariaDB/Redis, which bypass the waypoint.
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: monitoring.coreos.com/v1
+              kind: PodMonitor
+              metadata:
+                name: ztunnel-metrics
+                namespace: "{{ istio_namespace }}"
+              spec:
+                selector:
+                  matchLabels:
+                    app: ztunnel
+                podMetricsEndpoints:
+                  - port: ztunnel-stats
+                    path: /metrics
+                    interval: 15s
+
+        - name: Grant user-workload Prometheus scrape access to the Istio namespace
+          kubernetes.core.k8s:
+            state: present
+            definition:
+              apiVersion: rbac.authorization.k8s.io/v1
+              kind: RoleBinding
+              metadata:
+                name: prometheus-user-workload-scrape
+                namespace: "{{ istio_namespace }}"
+              roleRef:
+                apiGroup: rbac.authorization.k8s.io
+                kind: ClusterRole
+                name: prometheus-user-workload
+              subjects:
+                - kind: ServiceAccount
+                  name: prometheus-user-workload
+                  namespace: openshift-user-workload-monitoring
+
         - name: Monitoring resources applied
           ansible.builtin.debug:
-            msg: "PodMonitor + Prometheus RBAC applied — Kiali traffic graph will populate after ~60s ✓"
+            msg: "PodMonitors (waypoint, ztunnel) + Prometheus RBAC applied — Kiali traffic graph will populate in a minute or two ✓"
 
     # -- Deployment summary ---------------------------------------------------
     - name: Deployment summary

@@ -346,14 +346,17 @@ oc get route grafana-route -n istio-system -o jsonpath='https://{.spec.host}'; e
 
 ### How the Kiali traffic graph works
 
-Kiali's traffic graph is powered by `istio_requests_total` Prometheus metrics emitted by the **waypoint proxy** (Envoy). Getting this working on OpenShift requires four things all being true simultaneously:
+Kiali's traffic graph is powered by two sources: L7 `istio_requests_total` metrics from the **waypoint proxy** (Envoy), and L4 `istio_tcp_*` metrics from **ztunnel**. MariaDB and Redis traffic bypasses the waypoint, so the OpenEMR → database edges come from ztunnel. Getting this working on OpenShift requires all of these:
 
 | Requirement | How it's handled |
 |---|---|
 | `istio.io/waypoint-for: all` on the Gateway | `04-waypoint.yaml` — must be `all` not `service` |
 | `istio.io/use-waypoint=waypoint` label + annotation on namespace | `deploy-mesh.sh enroll_namespace()` |
 | User-workload monitoring enabled | `08-monitoring.yaml` + `cluster-monitoring-config` |
-| PodMonitor scraping port 15090 + Prometheus RBAC | `08-monitoring.yaml` |
+| PodMonitor scraping the waypoint (port 15090) + Prometheus RBAC in the app namespace | `08-monitoring.yaml` |
+| PodMonitor scraping ztunnel (port 15020) + Prometheus RBAC in `istio-system` | `08-monitoring.yaml` |
+
+> **Existing `cluster-monitoring-config`?** Many clusters already have one for platform Prometheus retention or storage. `deploy-mesh.sh` and the playbook add `enableUserWorkload: true` to it and keep your settings. Check it's on: `oc get pods -n openshift-user-workload-monitoring` should list `prometheus-user-workload-0`.
 
 If any one of these is missing, the graph stays empty even though traffic is flowing correctly through the mesh.
 
