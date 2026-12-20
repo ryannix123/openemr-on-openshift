@@ -564,11 +564,30 @@ EOF
 
 # ── Step 12: Monitoring (Kiali traffic graph) ─────────────────────────────────
 deploy_monitoring() {
-  section "Monitoring (Waypoint Prometheus Metrics)"
+  section "Monitoring (Waypoint + ztunnel Prometheus Metrics)"
 
-  # Enable user-workload monitoring if not already on
+  # Enable user-workload monitoring. If the ConfigMap already exists (for
+  # example with platform Prometheus retention/storage settings), add
+  # enableUserWorkload: true to it rather than skipping or overwriting it.
   if oc get configmap cluster-monitoring-config -n openshift-monitoring &>/dev/null; then
-    ok "cluster-monitoring-config already exists — skipping."
+    local cmc
+    cmc=$(oc get configmap cluster-monitoring-config -n openshift-monitoring \
+      -o jsonpath='{.data.config\.yaml}')
+    if grep -Eq '^enableUserWorkload:[[:space:]]*true' <<<"$cmc"; then
+      ok "User-workload monitoring already enabled."
+    elif grep -Eq '^enableUserWorkload:' <<<"$cmc"; then
+      warn "cluster-monitoring-config sets enableUserWorkload to something other than true."
+      warn "  Kiali's graph needs it true. Edit it: oc edit cm cluster-monitoring-config -n openshift-monitoring"
+    else
+      info "Adding enableUserWorkload: true to the existing cluster-monitoring-config..."
+      local tmp
+      tmp=$(mktemp)
+      { echo "enableUserWorkload: true"; printf '%s\n' "$cmc"; } > "$tmp"
+      oc set data configmap/cluster-monitoring-config -n openshift-monitoring \
+        --from-file=config.yaml="$tmp"
+      rm -f "$tmp"
+      ok "User-workload monitoring enabled (existing settings kept)."
+    fi
   else
     info "Enabling user-workload monitoring..."
     oc apply -f - <<EOF
@@ -586,8 +605,8 @@ EOF
   # PodMonitor + RBAC — apply from manifest (namespace templated)
   apply_manifest "${MANIFESTS_DIR}/08-monitoring.yaml"
 
-  ok "PodMonitor and Prometheus RBAC applied."
-  info "  Kiali traffic graph will populate after ~60s once Prometheus scrapes the waypoint."
+  ok "PodMonitors (waypoint, ztunnel) and Prometheus RBAC applied."
+  info "  Kiali traffic graph will populate a minute or two after prometheus-user-workload-0 is Running."
 }
 
 # ── Status ────────────────────────────────────────────────────────────────────
