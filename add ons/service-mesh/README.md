@@ -346,14 +346,17 @@ oc get route grafana-route -n istio-system -o jsonpath='https://{.spec.host}'; e
 
 ### How the Kiali traffic graph works
 
-Kiali's traffic graph is powered by `istio_requests_total` Prometheus metrics emitted by the **waypoint proxy** (Envoy). Getting this working on OpenShift requires four things all being true simultaneously:
+Kiali's traffic graph is powered by two sources: L7 `istio_requests_total` metrics from the **waypoint proxy** (Envoy), and L4 `istio_tcp_*` metrics from **ztunnel**. MariaDB and Redis traffic bypasses the waypoint, so the OpenEMR → database edges come from ztunnel. Getting this working on OpenShift requires all of these:
 
 | Requirement | How it's handled |
 |---|---|
 | `istio.io/waypoint-for: all` on the Gateway | `04-waypoint.yaml` — must be `all` not `service` |
 | `istio.io/use-waypoint=waypoint` label + annotation on namespace | `deploy-mesh.sh enroll_namespace()` |
 | User-workload monitoring enabled | `08-monitoring.yaml` + `cluster-monitoring-config` |
-| PodMonitor scraping port 15090 + Prometheus RBAC | `08-monitoring.yaml` |
+| PodMonitor scraping the waypoint (port 15090) + Prometheus RBAC in the app namespace | `08-monitoring.yaml` |
+| PodMonitor scraping ztunnel (port 15020) + Prometheus RBAC in `istio-system` | `08-monitoring.yaml` |
+
+> **Existing `cluster-monitoring-config`?** Many clusters already have one for platform Prometheus retention or storage. `deploy-mesh.sh` and the playbook add `enableUserWorkload: true` to it and keep your settings. Check it's on: `oc get pods -n openshift-user-workload-monitoring` should list `prometheus-user-workload-0`.
 
 If any one of these is missing, the graph stays empty even though traffic is flowing correctly through the mesh.
 
@@ -364,6 +367,85 @@ If any one of these is missing, the graph stays empty even though traffic is flo
 After a fresh deploy, allow ~60 seconds for the first Prometheus scrape before expecting data in the graph. Use "Last 5m" or longer as the time window — "Last 1m" may show nothing if traffic was sparse.
 
 For distributed tracing, deploy **Tempo** (Jaeger is deprecated in OSSM 3) from OperatorHub and configure the `external_services.tracing` section of the Kiali CR in `manifests/00-kiali-operator.yaml`.
+
+## Running the Demo as a Least-Privilege User (Kiali and OpenShift Lightspeed)
+
+Run the demo as a regular user, not `kubeadmin`. Kiali and OpenShift Lightspeed both act with the signed-in user's own permissions, so this user needs read access to everything you'll ask them about, and nothing more. Tested on OpenShift 5.0.4, OSSM 3.5.2 and OpenShift Lightspeed 2.0.
+
+### 1. Create the user (htpasswd)
+
+```bash
+htpasswd -c -B users.htpasswd demo-user     # prompts for the password, keeping it out of shell history
+oc get oauth cluster -o jsonpath='{.spec.identityProviders[*].name}'; echo
+```
+
+If the second command prints nothing, add an htpasswd identity provider:
+
+```bash
+oc create secret generic htpass-secret -n openshift-config --from-file=htpasswd=users.htpasswd
+oc patch oauth cluster --type=merge -p '{"spec":{"identityProviders":[{"name":"homelab","mappingMethod":"claim","type":"HTPasswd","htpasswd":{"fileData":{"name":"htpass-secret"}}}]}}'
+```
+
+> If it prints a name, don't use the merge patch: it replaces the whole `identityProviders` list. Add the new provider to the existing list instead.
+
+### 2. Grant only what the demo needs
+
+```bash
+NS=openemr
+DEMO_USER=demo-user
+
+# Label this one namespace (enroll in ambient), and no other
+oc apply -f - <<EOF
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ambient-enroll-${NS}
+rules:
+- apiGroups: [""]
+  resources: ["namespaces"]
+  resourceNames: ["${NS}"]
+  verbs: ["get", "patch"]
+EOF
+oc adm policy add-cluster-role-to-user "ambient-enroll-${NS}" "$DEMO_USER"
+
+oc adm policy add-role-to-user admin "$DEMO_USER" -n "$NS"
+oc adm policy add-role-to-user view "$DEMO_USER" -n istio-system
+oc adm policy add-role-to-user monitoring-rules-view "$DEMO_USER" -n "$NS"
+oc adm policy add-cluster-role-to-user lightspeed-operator-query-access "$DEMO_USER"
+
+# The admin role can't read EgressFirewalls; without this, Lightspeed can't see the egress allow list
+oc create role egressfirewall-reader -n "$NS" --verb=get,list --resource=egressfirewalls.k8s.ovn.org
+oc create rolebinding egressfirewall-reader -n "$NS" --role=egressfirewall-reader --user="$DEMO_USER"
+```
+
+| Grant | What it's for |
+|---|---|
+| `ambient-enroll-<namespace>` ClusterRole | Label (enroll) this namespace only. Tighter than `ambient-namespace-enroller`, which covers every namespace |
+| `admin` in the app namespace | Test pods, `oc exec`, rollouts; reading the namespace's policies in Kiali and Lightspeed |
+| `view` in `istio-system` | ztunnel access logs; Kiali's view of the mesh |
+| `monitoring-rules-view` in the app namespace | The project Overview's alerts panel (otherwise "Alerts could not be loaded") |
+| `lightspeed-operator-query-access` | Using the Lightspeed chat |
+| `egressfirewall-reader` Role in the app namespace | Lets Lightspeed read the EgressFirewall, so its answer includes the egress allow list |
+
+Check the result. Expect `yes`, `no`, `yes`, `yes`, `yes`:
+
+```bash
+oc auth can-i patch namespaces/openemr --as=demo-user
+oc auth can-i patch namespaces/default --as=demo-user
+oc auth can-i create pods -n openemr --as=demo-user
+oc auth can-i get pods/log -n istio-system --as=demo-user
+oc auth can-i list egressfirewalls.k8s.ovn.org -n openemr --as=demo-user
+```
+
+### 3. Ask Lightspeed namespace-scoped questions
+
+This user can't list resources across the whole cluster, so cluster-wide questions make Lightspeed's first tool calls (`pods_list`, `namespaces_list`) fail, and it retries slowly. Name the namespace and the resource types:
+
+> In the openemr namespace, read the AuthorizationPolicies, NetworkPolicies and EgressFirewall. What could a compromised openemr pod reach?
+
+Expected answer: only MariaDB (3306) and Redis (6379), as `cluster.local/ns/openemr/sa/default`; port 8080 from any source; outbound traffic limited to the EgressFirewall's allow list.
+
+> Lightspeed's chat can pause mid-answer, with text like "I need the full specs…", while its tool calls run. It isn't finished; give it a minute.
 
 ## Troubleshooting
 
