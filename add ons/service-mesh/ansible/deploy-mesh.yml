@@ -948,32 +948,16 @@
                 name: default
                 namespace: "{{ namespace }}"
               spec:
+                # Nothing in this namespace needs to connect out of the cluster.
+                # See manifests/07-egress-firewall.yaml for why, and how to add an exception.
                 egress:
-                  - type: Allow
-                    to:
-                      dnsName: quay.io
-                  - type: Allow
-                    to:
-                      dnsName: docker.io
-                  - type: Allow
-                    to:
-                      dnsName: open-emr.org
-                  - type: Allow
-                    to:
-                      dnsName: "*.open-emr.org"
-                  - type: Allow
-                    to:
-                      cidrSelector: 0.0.0.0/0
-                    ports:
-                      - protocol: TCP
-                        port: 443
                   - type: Deny
                     to:
                       cidrSelector: 0.0.0.0/0
 
         - name: EgressFirewall applied
           ansible.builtin.debug:
-            msg: "EgressFirewall applied — outbound restricted to allow-list ✓"
+            msg: "EgressFirewall applied — direct connections out of the cluster are denied ✓"
 
     - name: Skip EgressFirewall (non-OVN CNI)
       when: action in ['full', 'policies'] and skip_egress | bool

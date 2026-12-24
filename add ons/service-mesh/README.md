@@ -58,8 +58,7 @@ For a healthcare workload like OpenEMR, ambient mode means:
           ║                                                        ║
           ║    ┌─────────────────────────────────────────────┐     ║
           ║    │            Egress Firewall (OVN)             │     ║
-          ║    │  ✓ quay.io, docker.io, open-emr.org         │     ║
-          ║    │  ✗ Everything else DENIED                    │     ║
+          ║    │  ✗ Connections out of the cluster DENIED     │     ║
           ║    └─────────────────────────────────────────────┘     ║
           ╚════════════════════════════════════════════════════════╝
 ```
@@ -231,7 +230,7 @@ Useful when OpenEMR is being deployed to a fresh cluster alongside the mesh, or 
 | `04-waypoint.yaml` | Gateway API `Gateway` CR — deploys waypoint proxy for L7 policy enforcement |
 | `05-authz-policies.yaml` | AuthorizationPolicies — default deny + identity-based allow rules enforced by ztunnel (L4). No `targetRef` — adding a waypoint later upgrades enforcement to L7 automatically |
 | `06-network-policies.yaml` | NetworkPolicy — allow-all ingress; enforcement fully delegated to ztunnel AuthorizationPolicies (see note below) |
-| `07-egress-firewall.yaml` | EgressFirewall — restricts outbound connections to an explicit allow-list |
+| `07-egress-firewall.yaml` | EgressFirewall — denies all direct connections out of the cluster. Add an exception only for a service the app needs |
 | `08-monitoring.yaml` | PodMonitor + Prometheus RBAC — enables Kiali traffic graph by scraping waypoint Envoy metrics |
 
 > **Why allow-all NetworkPolicy?** In ambient mode, ztunnel intercepts all pod traffic at the node level using HBONE tunnels. From the Kubernetes NetworkPolicy controller's perspective, every inbound packet appears to come from ztunnel — not from the original source pod or namespace. Per-service allow rules (e.g., "allow router → openemr:8080") never match because the actual source is always ztunnel. The mesh AuthorizationPolicies in `05-authz-policies.yaml` provide equivalent or stronger enforcement using SPIFFE workload identities rather than IP addresses. See the [Istio ambient NetworkPolicy docs](https://istio.io/latest/docs/ambient/usage/networkpolicy/) for details.
@@ -413,7 +412,7 @@ oc adm policy add-role-to-user view "$DEMO_USER" -n istio-system
 oc adm policy add-role-to-user monitoring-rules-view "$DEMO_USER" -n "$NS"
 oc adm policy add-cluster-role-to-user lightspeed-operator-query-access "$DEMO_USER"
 
-# The admin role can't read EgressFirewalls; without this, Lightspeed can't see the egress allow list
+# The admin role can't read EgressFirewalls; without this, Lightspeed can't see the egress rules
 oc create role egressfirewall-reader -n "$NS" --verb=get,list --resource=egressfirewalls.k8s.ovn.org
 oc create rolebinding egressfirewall-reader -n "$NS" --role=egressfirewall-reader --user="$DEMO_USER"
 ```
@@ -425,7 +424,7 @@ oc create rolebinding egressfirewall-reader -n "$NS" --role=egressfirewall-reade
 | `view` in `istio-system` | ztunnel access logs; Kiali's view of the mesh |
 | `monitoring-rules-view` in the app namespace | The project Overview's alerts panel (otherwise "Alerts could not be loaded") |
 | `lightspeed-operator-query-access` | Using the Lightspeed chat |
-| `egressfirewall-reader` Role in the app namespace | Lets Lightspeed read the EgressFirewall, so its answer includes the egress allow list |
+| `egressfirewall-reader` Role in the app namespace | Lets Lightspeed read the EgressFirewall, so its answer includes the egress rules |
 
 Check the result. Expect `yes`, `no`, `yes`, `yes`, `yes`:
 
@@ -443,7 +442,7 @@ This user can't list resources across the whole cluster, so cluster-wide questio
 
 > In the openemr namespace, read the AuthorizationPolicies, NetworkPolicies and EgressFirewall. What could a compromised openemr pod reach?
 
-Expected answer: only MariaDB (3306) and Redis (6379), as `cluster.local/ns/openemr/sa/default`; port 8080 from any source; outbound traffic limited to the EgressFirewall's allow list.
+Expected answer: only MariaDB (3306) and Redis (6379), as `cluster.local/ns/openemr/sa/default`; port 8080 from any source; no direct connections out of the cluster.
 
 > Lightspeed's chat can pause mid-answer, with text like "I need the full specs…", while its tool calls run. It isn't finished; give it a minute.
 
@@ -693,7 +692,7 @@ oc get catalogsource -n openshift-marketplace
 | §164.312(a)(1) — Access Control | AuthorizationPolicies (via waypoint) enforce identity-based access |
 | §164.312(b) — Audit Controls | Kiali + Tempo provide full traffic audit trail |
 | §164.312(e)(2)(ii) — Encryption | Automatic certificate rotation via mesh CA |
-| §164.308(a)(4) — Information Access Management | Egress firewall prevents unauthorized data exfiltration |
+| §164.308(a)(4) — Information Access Management | Egress firewall denies direct connections out of the cluster. It doesn't stop data leaving through DNS lookups or the app's own web responses |
 
 ## Cleanup
 

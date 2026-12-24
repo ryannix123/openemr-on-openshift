@@ -1,6 +1,28 @@
 ---
-# EgressFirewall is an OpenShift/OVN-Kubernetes feature — unchanged from OSSM 2.x.
-# Controls outbound traffic from pods in the openemr namespace.
+# Nothing in the openemr namespace needs to connect out of the cluster, so
+# nothing may. MariaDB, Redis, cluster DNS and istiod are inside the cluster
+# and are not affected by an EgressFirewall.
+#
+# Not needed here, on purpose:
+#   - Image registries: the node pulls images, not the pod. Allowing quay.io or
+#     docker.io would give an intruder a place to push stolen data.
+#   - NTP: pods use the node's clock.
+#
+# If the app needs an outside service, allow that one address and port above the
+# Deny rule. Rules are checked in order. Prefer an address you control: a DNS
+# name on a shared CDN also opens every other site at the same address.
+#
+#    - type: Allow
+#      to:
+#        cidrSelector: "203.0.113.10/32"
+#      ports:
+#        - protocol: TCP
+#          port: 443
+#
+# On a dual-stack cluster, add a second Deny for "::/0".
+#
+# This stops direct connections out. It does not stop data hidden in DNS
+# lookups, or data returned through the app's own web page.
 apiVersion: k8s.ovn.org/v1
 kind: EgressFirewall
 metadata:
@@ -8,35 +30,6 @@ metadata:
   namespace: openemr
 spec:
   egress:
-    # Allow image pulls
-    - type: Allow
-      to:
-        dnsName: "quay.io"
-    - type: Allow
-      to:
-        dnsName: "registry.access.redhat.com"
-    - type: Allow
-      to:
-        dnsName: "docker.io"
-    # Allow OpenEMR project resources
-    - type: Allow
-      to:
-        dnsName: "open-emr.org"
-    - type: Allow
-      to:
-        dnsName: "www.open-emr.org"
-    # Allow NTP
-    - type: Allow
-      to:
-        cidrSelector: "0.0.0.0/0"
-      ports:
-        - protocol: UDP
-          port: 123
-    # Allow Istio control plane communication (if istio-system is on a different node)
-    - type: Allow
-      to:
-        dnsName: "istiod.istio-system.svc.cluster.local"
-    # DENY everything else
     - type: Deny
       to:
         cidrSelector: "0.0.0.0/0"
